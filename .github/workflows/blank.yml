@@ -1,9 +1,9 @@
-name: Build STARK AI APK
+name: Build APK final
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, master]
 
 jobs:
   build:
@@ -27,11 +27,8 @@ jobs:
       - name: Extract ZIP
         run: |
           mkdir -p project
-          echo "Files in repo:"
-          find . -maxdepth 3 -not -path './.git/*' -not -path './project/*' | head -60
-          find . -iname '*.zip' -not -path './project/*' -print0 | while IFS= read -r -d '' z; do
-            echo "Extracting: $z"
-            unzip -oq "$z" -d project
+          for z in *.zip; do
+            if [ -f "$z" ]; then unzip -oq "$z" -d project; fi
           done
 
       - name: Find Flutter project
@@ -39,42 +36,76 @@ jobs:
         run: |
           FILE=$(find project . -name pubspec.yaml -not -path '*/.dart_tool/*' -print -quit)
           if [ -z "$FILE" ]; then
-            echo "Flutter source code not found. Repo mein ai-assistant-flutter.zip upload karo."
-            find . -not -path './.git/*' | head -60
+            echo "Flutter source code not found"
             exit 1
           fi
-          echo "Found: $FILE"
           echo "dir=$(dirname "$FILE")" >> "$GITHUB_OUTPUT"
 
       - name: Create Android platform
         working-directory: ${{ steps.find.outputs.dir }}
         run: flutter create --platforms=android --project-name ai_assistant --org com.aiassistant .
 
-      - name: Add permissions
+      - name: Patch Android settings
         working-directory: ${{ steps.find.outputs.dir }}
         run: |
           python3 - <<'PY'
+          import re, os
           p = 'android/app/src/main/AndroidManifest.xml'
           s = open(p).read()
           add = ('<uses-permission android:name="android.permission.INTERNET"/>\n'
-                 '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
-                 '    <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>\n'
                  '    <application')
           s = s.replace('<application', add, 1)
           s = s.replace('android:label="ai_assistant"', 'android:label="AI Assistant"')
           open(p, 'w').write(s)
+          for f, rep in (('android/app/build.gradle.kts', 'minSdk = 24'), ('android/app/build.gradle', 'minSdkVersion 24')):
+              if os.path.exists(f):
+                  t = open(f).read()
+                  t = re.sub(r'minSdk(Version)?\s*=?\s*(flutter\.minSdkVersion|\d+)', rep, t)
+                  open(f, 'w').write(t)
+                  print('patched', f)
+          PY
+          grep -n "minSdk" android/app/build.gradle* || true
+
+      - name: Put API key inside the app
+        working-directory: ${{ steps.find.outputs.dir }}
+        env:
+          POLLINATIONS_KEY: ${{ secrets.POLLINATIONS_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os
+          k = os.environ.get('POLLINATIONS_KEY', '').strip()
+          p = 'assets/www/app.js'
+          s = open(p).read()
+          if k:
+              s = s.replace('__POLLINATIONS_KEY__', k)
+              open(p, 'w').write(s)
+              print('Key added to app')
+          else:
+              print('No POLLINATIONS_KEY secret found')
           PY
 
       - name: Get packages
         working-directory: ${{ steps.find.outputs.dir }}
         run: flutter pub get
 
-      - name: Build APK
+      - name: Build APK (release, then debug as backup)
         working-directory: ${{ steps.find.outputs.dir }}
-        run: flutter build apk --release
+        run: |
+          set -o pipefail
+          if ! flutter build apk --release 2>&1 | tee build.log; then
+            echo "Release failed, trying debug build"
+            flutter build apk --debug 2>&1 | tee build-debug.log
+          fi
+
+      - name: Show real error
+        if: failure()
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          echo "===== ASLI ERROR ====="
+          grep -h -n -B2 -A14 -E "What went wrong|Error:|error:|FAILURE" build.log build-debug.log 2>/dev/null | head -100 || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ai-assistant-apk
-          path: ${{ steps.find.outputs.dir }}/build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ steps.find.outputs.dir }}/build/app/outputs/flutter-apk/*.apk
