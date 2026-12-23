@@ -53,6 +53,8 @@ jobs:
           p = 'android/app/src/main/AndroidManifest.xml'
           s = open(p).read()
           add = ('<uses-permission android:name="android.permission.INTERNET"/>\n'
+                 '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
+                 '    <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>\n'
                  '    <application')
           s = s.replace('<application', add, 1)
           s = s.replace('android:label="ai_assistant"', 'android:label="AI Assistant"')
@@ -70,21 +72,31 @@ jobs:
         working-directory: ${{ steps.find.outputs.dir }}
         run: flutter pub get
 
-      - name: Build APK (release, then debug as backup)
+      - name: Build APK (full, then lite, then debug)
         working-directory: ${{ steps.find.outputs.dir }}
         run: |
           set -o pipefail
-          if ! flutter build apk --release 2>&1 | tee build.log; then
-            echo "Release failed, trying debug build"
-            flutter build apk --debug 2>&1 | tee build-debug.log
+          if flutter build apk --release 2>&1 | tee build.log; then
+            echo "FULL BUILD OK (with microphone plugin)"
+            exit 0
           fi
+          echo "=== Full build failed. Trying lite version without microphone plugin ==="
+          cp lite/pubspec.yaml.txt pubspec.yaml
+          cp lite/main.dart.txt lib/main.dart
+          flutter pub get
+          if flutter build apk --release 2>&1 | tee build-lite.log; then
+            echo "LITE BUILD OK"
+            exit 0
+          fi
+          echo "=== Release failed. Trying debug build ==="
+          flutter build apk --debug 2>&1 | tee build-debug.log
 
       - name: Show real error
         if: failure()
         working-directory: ${{ steps.find.outputs.dir }}
         run: |
           echo "===== ASLI ERROR ====="
-          grep -h -n -B2 -A14 -E "What went wrong|Error:|error:|FAILURE" build.log build-debug.log 2>/dev/null | head -100 || true
+          grep -h -n -B2 -A14 -E "What went wrong|Error:|error:|FAILURE" build.log build-lite.log build-debug.log 2>/dev/null | head -120 || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
