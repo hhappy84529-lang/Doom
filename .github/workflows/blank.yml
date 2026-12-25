@@ -53,6 +53,8 @@ jobs:
           p = 'android/app/src/main/AndroidManifest.xml'
           s = open(p).read()
           add = ('<uses-permission android:name="android.permission.INTERNET"/>\n'
+                 '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
+                 '    <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>\n'
                  '    <application')
           s = s.replace('<application', add, 1)
           s = s.replace('android:label="ai_assistant"', 'android:label="AI Assistant"')
@@ -66,43 +68,62 @@ jobs:
           PY
           grep -n "minSdk" android/app/build.gradle* || true
 
-      - name: Put API key inside the app
+      - name: Use the fixed signing key (so a new version installs over the old app)
         working-directory: ${{ steps.find.outputs.dir }}
-        env:
-          POLLINATIONS_KEY: ${{ secrets.POLLINATIONS_KEY }}
         run: |
-          python3 - <<'PY'
-          import os
-          k = os.environ.get('POLLINATIONS_KEY', '').strip()
-          p = 'assets/www/app.js'
-          s = open(p).read()
-          if k:
-              s = s.replace('__POLLINATIONS_KEY__', k)
-              open(p, 'w').write(s)
-              print('Key added to app')
-          else:
-              print('No POLLINATIONS_KEY secret found')
-          PY
+          mkdir -p ~/.android
+          if [ -f signing/debug.keystore ]; then
+            cp signing/debug.keystore ~/.android/debug.keystore
+            echo "Fixed signing key is in use"
+          else
+            echo "No fixed signing key in the zip (old zip?)"
+          fi
 
       - name: Get packages
         working-directory: ${{ steps.find.outputs.dir }}
         run: flutter pub get
 
-      - name: Build APK (release, then debug as backup)
+      - name: Build APK (full, then smaller versions, then debug)
         working-directory: ${{ steps.find.outputs.dir }}
         run: |
           set -o pipefail
-          if ! flutter build apk --release 2>&1 | tee build.log; then
-            echo "Release failed, trying debug build"
-            flutter build apk --debug 2>&1 | tee build-debug.log
+          if flutter build apk --release 2>&1 | tee build.log; then
+            echo "FULL BUILD OK (mic + phone voice + photos)"
+            exit 0
           fi
+          echo "=== Full build failed. Trying phone voice + photos ==="
+          cp mid/pubspec.yaml.txt pubspec.yaml
+          cp mid/main.dart.txt lib/main.dart
+          flutter pub get
+          if flutter build apk --release 2>&1 | tee build-mid.log; then
+            echo "MID BUILD OK (phone voice + photos, typed input)"
+            exit 0
+          fi
+          echo "=== Trying phone voice only ==="
+          cp ttsonly/pubspec.yaml.txt pubspec.yaml
+          cp ttsonly/main.dart.txt lib/main.dart
+          flutter pub get
+          if flutter build apk --release 2>&1 | tee build-tts.log; then
+            echo "VOICE-ONLY BUILD OK (phone voice, no photos)"
+            exit 0
+          fi
+          echo "=== Trying lite version ==="
+          cp lite/pubspec.yaml.txt pubspec.yaml
+          cp lite/main.dart.txt lib/main.dart
+          flutter pub get
+          if flutter build apk --release 2>&1 | tee build-lite.log; then
+            echo "LITE BUILD OK (no phone voice)"
+            exit 0
+          fi
+          echo "=== Release failed. Trying debug build ==="
+          flutter build apk --debug 2>&1 | tee build-debug.log
 
       - name: Show real error
         if: failure()
         working-directory: ${{ steps.find.outputs.dir }}
         run: |
           echo "===== ASLI ERROR ====="
-          grep -h -n -B2 -A14 -E "What went wrong|Error:|error:|FAILURE" build.log build-debug.log 2>/dev/null | head -100 || true
+          grep -h -n -B2 -A14 -E "What went wrong|Error:|error:|FAILURE" build.log build-mid.log build-tts.log build-lite.log build-debug.log 2>/dev/null | head -120 || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
