@@ -54,7 +54,7 @@ jobs:
           s = open(p).read()
           add = ('<uses-permission android:name="android.permission.INTERNET"/>\n'
                  '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
-                 '    <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>\n'
+                 '    <queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>\n'
                  '    <application')
           s = s.replace('<application', add, 1)
           s = s.replace('android:label="ai_assistant"', 'android:label="AI Assistant"')
@@ -88,10 +88,20 @@ jobs:
         run: |
           set -o pipefail
           if flutter build apk --release 2>&1 | tee build.log; then
-            echo "FULL BUILD OK (mic + phone voice + photos)"
+            echo "FULL BUILD OK (mic + voice + photos + open apps)"
             exit 0
           fi
-          echo "=== Full build failed. Trying phone voice + photos ==="
+          echo "=== Full build failed. Trying again without the open-apps plugin ==="
+          if [ -d full2 ]; then
+            cp full2/pubspec.yaml.txt pubspec.yaml
+            cp full2/main.dart.txt lib/main.dart
+            flutter pub get
+            if flutter build apk --release 2>&1 | tee build-full2.log; then
+              echo "FULL2 BUILD OK (mic + voice + photos, no open-apps)"
+              exit 0
+            fi
+          fi
+          echo "=== Trying phone voice + photos ==="
           cp mid/pubspec.yaml.txt pubspec.yaml
           cp mid/main.dart.txt lib/main.dart
           flutter pub get
@@ -123,7 +133,7 @@ jobs:
         working-directory: ${{ steps.find.outputs.dir }}
         run: |
           echo "===== ASLI ERROR ====="
-          grep -h -n -B2 -A14 -E "What went wrong|Error:|error:|FAILURE" build.log build-mid.log build-tts.log build-lite.log build-debug.log 2>/dev/null | head -120 || true
+          grep -h -n -B2 -A14 -E "What went wrong|Error:|error:|FAILURE" build.log build-full2.log build-mid.log build-tts.log build-lite.log build-debug.log 2>/dev/null | head -120 || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
