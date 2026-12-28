@@ -41,131 +41,18 @@ jobs:
           fi
           echo "dir=$(dirname "$FILE")" >> "$GITHUB_OUTPUT"
 
-      - name: Create Android platform
-        working-directory: ${{ steps.find.outputs.dir }}
-        run: flutter create --platforms=android --project-name ai_assistant --org com.aiassistant .
-
-      - name: Patch Android settings
+      - name: Build (every step is inside the zip, in ci/build.sh)
         working-directory: ${{ steps.find.outputs.dir }}
         run: |
-          python3 - <<'PY'
-          import re, os
-          p = 'android/app/src/main/AndroidManifest.xml'
-          s = open(p).read()
-          add = ('<uses-permission android:name="android.permission.INTERNET"/>\n'
-                 '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
-                 '    <queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>\n'
-                 '    <application')
-          s = s.replace('<application', add, 1)
-          s = s.replace('android:label="ai_assistant"', 'android:label="AI Assistant"')
-          open(p, 'w').write(s)
-          gp = 'android/gradle.properties'
-          if os.path.exists(gp):
-              with open(gp, 'a') as fh:
-                  fh.write('\nsystemProp.org.gradle.internal.http.connectionTimeout=120000\nsystemProp.org.gradle.internal.http.socketTimeout=120000\norg.gradle.internal.repository.max.retries=6\norg.gradle.internal.repository.initial.backoff=1500\n')
-          for f, rep in (('android/app/build.gradle.kts', 'minSdk = 24'), ('android/app/build.gradle', 'minSdkVersion 24')):
-              if os.path.exists(f):
-                  t = open(f).read()
-                  t = re.sub(r'minSdk(Version)?\s*=?\s*(flutter\.minSdkVersion|\d+)', rep, t)
-                  open(f, 'w').write(t)
-                  print('patched', f)
-          PY
-          grep -n "minSdk" android/app/build.gradle* || true
-
-      - name: Use the fixed signing key (so a new version installs over the old app)
-        working-directory: ${{ steps.find.outputs.dir }}
-        run: |
-          mkdir -p ~/.android
-          if [ -f signing/debug.keystore ]; then
-            cp signing/debug.keystore ~/.android/debug.keystore
-            echo "Fixed signing key is in use"
-          else
-            echo "No fixed signing key in the zip (old zip?)"
+          if [ ! -f ci/build.sh ]; then
+            echo "ci/build.sh was not found. Upload the newest ai-assistant-flutter.zip to the repo."
+            exit 1
           fi
-
-      - name: Download Android tools (retries if the network hiccups)
-        run: |
-          for i in 1 2 3; do
-            if flutter precache --android; then break; fi
-            echo "Network problem, retrying in 20 seconds..."
-            sleep 20
-          done
-
-      - name: Get packages
-        working-directory: ${{ steps.find.outputs.dir }}
-        run: |
-          for i in 1 2 3; do
-            if flutter pub get; then break; fi
-            echo "Network problem, retrying in 20 seconds..."
-            sleep 20
-          done
-
-      - name: Build APK (bigger version first, retries on network errors)
-        working-directory: ${{ steps.find.outputs.dir }}
-        run: |
-          set -o pipefail
-          try_build() {
-            for n in 1 2 3; do
-              if flutter build apk "$1" 2>&1 | tee "$2"; then return 0; fi
-              if grep -qiE "downloading artifacts from the network|Could not (GET|HEAD)|Connect timed out|Read timed out|Connection reset|Unable to tunnel|UnknownHostException|SocketException|Received fatal alert" "$2"; then
-                echo "Network problem on the build server, retry $n of 3 in 25 seconds..."
-                sleep 25
-                continue
-              fi
-              return 1
-            done
-            return 1
-          }
-          if try_build --release build.log; then
-            echo "FULL BUILD OK (mic + voice + photos + open apps)"
-            exit 0
-          fi
-          echo "=== Full build failed. Trying again without the open-apps plugin ==="
-          if [ -d full2 ]; then
-            cp full2/pubspec.yaml.txt pubspec.yaml
-            cp full2/main.dart.txt lib/main.dart
-            flutter pub get
-            if try_build --release build-full2.log; then
-              echo "FULL2 BUILD OK (mic + voice + photos, no open-apps)"
-              exit 0
-            fi
-          fi
-          echo "=== Trying phone voice + photos ==="
-          cp mid/pubspec.yaml.txt pubspec.yaml
-          cp mid/main.dart.txt lib/main.dart
-          flutter pub get
-          if try_build --release build-mid.log; then
-            echo "MID BUILD OK (phone voice + photos, typed input)"
-            exit 0
-          fi
-          echo "=== Trying phone voice only ==="
-          cp ttsonly/pubspec.yaml.txt pubspec.yaml
-          cp ttsonly/main.dart.txt lib/main.dart
-          flutter pub get
-          if try_build --release build-tts.log; then
-            echo "VOICE-ONLY BUILD OK (phone voice, no photos)"
-            exit 0
-          fi
-          echo "=== Trying lite version ==="
-          cp lite/pubspec.yaml.txt pubspec.yaml
-          cp lite/main.dart.txt lib/main.dart
-          flutter pub get
-          if try_build --release build-lite.log; then
-            echo "LITE BUILD OK (no phone voice)"
-            exit 0
-          fi
-          echo "=== Release failed. Trying debug build ==="
-          try_build --debug build-debug.log
-
-      - name: Show real error
-        if: failure()
-        working-directory: ${{ steps.find.outputs.dir }}
-        run: |
-          echo "===== ASLI ERROR ====="
-          grep -h -n -B2 -A14 -E "What went wrong|Error:|error:|FAILURE" build.log build-full2.log build-mid.log build-tts.log build-lite.log build-debug.log 2>/dev/null | head -120 || true
+          bash ci/build.sh
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ai-assistant-apk
+          name: AI-Assistant-7-run-${{ github.run_number }}
           path: ${{ steps.find.outputs.dir }}/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
