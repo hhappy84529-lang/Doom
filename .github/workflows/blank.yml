@@ -59,6 +59,10 @@ jobs:
           s = s.replace('<application', add, 1)
           s = s.replace('android:label="ai_assistant"', 'android:label="AI Assistant"')
           open(p, 'w').write(s)
+          gp = 'android/gradle.properties'
+          if os.path.exists(gp):
+              with open(gp, 'a') as fh:
+                  fh.write('\nsystemProp.org.gradle.internal.http.connectionTimeout=120000\nsystemProp.org.gradle.internal.http.socketTimeout=120000\norg.gradle.internal.repository.max.retries=6\norg.gradle.internal.repository.initial.backoff=1500\n')
           for f, rep in (('android/app/build.gradle.kts', 'minSdk = 24'), ('android/app/build.gradle', 'minSdkVersion 24')):
               if os.path.exists(f):
                   t = open(f).read()
@@ -79,15 +83,40 @@ jobs:
             echo "No fixed signing key in the zip (old zip?)"
           fi
 
+      - name: Download Android tools (retries if the network hiccups)
+        run: |
+          for i in 1 2 3; do
+            if flutter precache --android; then break; fi
+            echo "Network problem, retrying in 20 seconds..."
+            sleep 20
+          done
+
       - name: Get packages
         working-directory: ${{ steps.find.outputs.dir }}
-        run: flutter pub get
+        run: |
+          for i in 1 2 3; do
+            if flutter pub get; then break; fi
+            echo "Network problem, retrying in 20 seconds..."
+            sleep 20
+          done
 
-      - name: Build APK (full, then smaller versions, then debug)
+      - name: Build APK (bigger version first, retries on network errors)
         working-directory: ${{ steps.find.outputs.dir }}
         run: |
           set -o pipefail
-          if flutter build apk --release 2>&1 | tee build.log; then
+          try_build() {
+            for n in 1 2 3; do
+              if flutter build apk "$1" 2>&1 | tee "$2"; then return 0; fi
+              if grep -qiE "downloading artifacts from the network|Could not (GET|HEAD)|Connect timed out|Read timed out|Connection reset|Unable to tunnel|UnknownHostException|SocketException|Received fatal alert" "$2"; then
+                echo "Network problem on the build server, retry $n of 3 in 25 seconds..."
+                sleep 25
+                continue
+              fi
+              return 1
+            done
+            return 1
+          }
+          if try_build --release build.log; then
             echo "FULL BUILD OK (mic + voice + photos + open apps)"
             exit 0
           fi
@@ -96,7 +125,7 @@ jobs:
             cp full2/pubspec.yaml.txt pubspec.yaml
             cp full2/main.dart.txt lib/main.dart
             flutter pub get
-            if flutter build apk --release 2>&1 | tee build-full2.log; then
+            if try_build --release build-full2.log; then
               echo "FULL2 BUILD OK (mic + voice + photos, no open-apps)"
               exit 0
             fi
@@ -105,7 +134,7 @@ jobs:
           cp mid/pubspec.yaml.txt pubspec.yaml
           cp mid/main.dart.txt lib/main.dart
           flutter pub get
-          if flutter build apk --release 2>&1 | tee build-mid.log; then
+          if try_build --release build-mid.log; then
             echo "MID BUILD OK (phone voice + photos, typed input)"
             exit 0
           fi
@@ -113,7 +142,7 @@ jobs:
           cp ttsonly/pubspec.yaml.txt pubspec.yaml
           cp ttsonly/main.dart.txt lib/main.dart
           flutter pub get
-          if flutter build apk --release 2>&1 | tee build-tts.log; then
+          if try_build --release build-tts.log; then
             echo "VOICE-ONLY BUILD OK (phone voice, no photos)"
             exit 0
           fi
@@ -121,12 +150,12 @@ jobs:
           cp lite/pubspec.yaml.txt pubspec.yaml
           cp lite/main.dart.txt lib/main.dart
           flutter pub get
-          if flutter build apk --release 2>&1 | tee build-lite.log; then
+          if try_build --release build-lite.log; then
             echo "LITE BUILD OK (no phone voice)"
             exit 0
           fi
           echo "=== Release failed. Trying debug build ==="
-          flutter build apk --debug 2>&1 | tee build-debug.log
+          try_build --debug build-debug.log
 
       - name: Show real error
         if: failure()
